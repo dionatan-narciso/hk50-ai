@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime
 from math import isfinite
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -139,6 +140,23 @@ def trade_analytics():
     return run_trade_analytics()
 
 
+HONG_KONG = ZoneInfo("Asia/Hong_Kong")
+# An outage ceiling, not proof of the latest exchange session.
+MAX_DAILY_REFERENCE_AGE_DAYS = 7
+
+
+def hong_kong_today():
+    return datetime.now(HONG_KONG).date()
+
+
+def require_paper_mark(market_data):
+    if market_data.get("paper_mark_eligible") is not True:
+        raise HTTPException(
+            status_code=503,
+            detail="No eligible paper mark. Daily index reference bars cannot open or close paper positions.",
+        )
+
+
 @app.get("/api/market-summary")
 def market_summary():
     try:
@@ -150,16 +168,31 @@ def market_summary():
         ticker = yf.Ticker("^HSI")
         data = ticker.history(period="90d", interval="1d")
 
-        if data.empty or len(data) < 60:
-            raise ValueError("Not enough market data returned")
-
-        ohlc = data[["Open", "High", "Low", "Close"]]
         if (
             not isinstance(data.index, pd.DatetimeIndex)
+            or data.index.tz is None
             or data.index.hasnans
             or not data.index.is_monotonic_increasing
             or not data.index.is_unique
-            or not all(isfinite(value) and value > 0 for value in ohlc.to_numpy().flat)
+        ):
+            raise ValueError("Invalid or unordered daily timestamps")
+
+        hk_dates = pd.Index(data.index.tz_convert(HONG_KONG).date)
+        today = hong_kong_today()
+        if not hk_dates.is_unique or (hk_dates > today).any():
+            raise ValueError("Duplicate or future Hong Kong dates")
+
+        # A provider's current-day daily row can still be partial.
+        data = data.loc[hk_dates < today]
+        if len(data) < 60:
+            raise ValueError("Not enough prior-day bars")
+        daily_bar_date = data.index[-1].tz_convert(HONG_KONG).date()
+        if (today - daily_bar_date).days > MAX_DAILY_REFERENCE_AGE_DAYS:
+            raise ValueError("Daily reference exceeds maximum age")
+
+        ohlc = data[["Open", "High", "Low", "Close"]]
+        if (
+            not all(isfinite(value) and value > 0 for value in ohlc.to_numpy().flat)
             or (ohlc["High"] < ohlc[["Open", "Low", "Close"]].max(axis=1)).any()
             or (ohlc["Low"] > ohlc[["Open", "High", "Close"]].min(axis=1)).any()
         ):
@@ -217,10 +250,12 @@ def market_summary():
             "risk_detail": f"ATR: {atr_percent:.2f}%",
             "risk_score": risk_score,
             "market_status": "SESSION UNKNOWN",
-            "last_update": data.index[-1].date().isoformat(),
+            "last_update": daily_bar_date.isoformat(),
             "data_source": "Yahoo Finance",
             "data_symbol": "^HSI",
             "data_interval": "1d",
+            "data_purpose": "indicative_reference",
+            "paper_mark_eligible": False,
             "auto_refresh": "30s",
             "rsi": rsi,
             "ma20": f"{ma20:,.2f}",
@@ -329,6 +364,7 @@ def live_learning_feed():
 @app.get("/api/automatic-signal-tracker")
 def automatic_signal_tracker():
     market_data = market_summary()
+    require_paper_mark(market_data)
     live_signal = generate_live_signal(market_data)
 
     current_price = float(str(market_data.get("price", 0)).replace(",", ""))
@@ -377,7 +413,7 @@ def ai_execution_engine():
 
     tracker_status = {
         "open_position": "NONE",
-        "tracker_status": "IDLE"
+        "tracker_status": "PAUSED"
     }
 
     if open_position_data:
@@ -385,9 +421,10 @@ def ai_execution_engine():
             f'{open_position_data["signal"]} @ '
             f'{open_position_data["entry_price"]}'
         )
-        tracker_status["tracker_status"] = "ACTIVE"
 
     return {
+        "decision_mode": "indicative_reference",
+        "paper_mark_eligible": False,
         "strategy": live_signal.get("strategy_used"),
         "raw_signal": live_signal.get("raw_strategy_signal"),
         "final_signal": live_signal.get("signal"),
@@ -526,6 +563,7 @@ def live_strategy_performance():
 @app.get("/api/test-open-buy")
 def test_open_buy():
     market_data = market_summary()
+    require_paper_mark(market_data)
     current_price = float(str(market_data.get("price", 0)).replace(",", ""))
 
     position = {
@@ -557,6 +595,7 @@ def test_open_buy():
 @app.get("/api/test-open-sell")
 def test_open_sell():
     market_data = market_summary()
+    require_paper_mark(market_data)
     current_price = float(str(market_data.get("price", 0)).replace(",", ""))
 
     position = {
@@ -596,6 +635,7 @@ def test_close_position():
         }
 
     market_data = market_summary()
+    require_paper_mark(market_data)
     current_price = float(str(market_data.get("price", 0)).replace(",", ""))
 
     entry_price = float(open_position["entry_price"])

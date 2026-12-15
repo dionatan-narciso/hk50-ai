@@ -716,7 +716,8 @@ export default function App() {
           </div>
 
           <div className="bottomPanel aiExecutionPanel">
-            <div className="panelTitle">AI TRADE DECISION</div>
+            <div className="panelTitle">INDICATIVE RESEARCH SIGNAL</div>
+            <p>Index reference only. Paper position updates are paused.</p>
 
             {executionUnavailable ? (
               <p role="status">Decision engine unavailable. No current decision is shown.</p>

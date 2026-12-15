@@ -32,3 +32,16 @@ enable real trading or establish profitability.
    Independently test whether there is a paying customer for the product. Treat
    reliability, operating cost, simulation performance and real-world revenue as
    separate measures. Keep production and real transactions out of scope.
+
+### Daily reference acceptance policy
+
+Hong Kong local dates govern the daily reference display. Reject missing timezone,
+duplicate/future dates and malformed prior-day bars; omit the current Hong Kong
+day altogether because it may be partial. The seven-calendar-day ceiling fails
+closed on prolonged staleness, but does not certify the expected latest session,
+exchange holidays, completeness or provider freshness. No daily index reference
+may open, close, or automatically mark a paper position. Research signals and
+read-only views may use the eligible display bar as reference, not as a fill.
+Explicit test/simulation routes that use user-supplied inputs and the separate
+intraday candle chart are outside this guard. Do not interpret their output as
+current executable quotes.
