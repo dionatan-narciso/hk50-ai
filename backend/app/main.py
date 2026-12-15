@@ -1,6 +1,8 @@
+import logging
 from datetime import datetime
+from math import isfinite
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from app.trade_analytics import run_trade_analytics
 
@@ -53,6 +55,8 @@ from app.trade_context_analytics import get_trade_context_analytics
 
 from app.adaptive_entry_weight_tuner import tune_entry_weights
 
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
@@ -149,6 +153,18 @@ def market_summary():
         if data.empty or len(data) < 60:
             raise ValueError("Not enough market data returned")
 
+        ohlc = data[["Open", "High", "Low", "Close"]]
+        if (
+            not isinstance(data.index, pd.DatetimeIndex)
+            or data.index.hasnans
+            or not data.index.is_monotonic_increasing
+            or not data.index.is_unique
+            or not all(isfinite(value) and value > 0 for value in ohlc.to_numpy().flat)
+            or (ohlc["High"] < ohlc[["Open", "Low", "Close"]].max(axis=1)).any()
+            or (ohlc["Low"] > ohlc[["Open", "High", "Close"]].min(axis=1)).any()
+        ):
+            raise ValueError("Invalid or unordered daily OHLC data")
+
         close = data["Close"]
         high = data["High"]
         low = data["Low"]
@@ -174,6 +190,9 @@ def market_summary():
 
         atr_percent = round((atr / current_price) * 100, 2)
 
+        if not all(isfinite(value) for value in (change, percent, ma20, ma50, rsi, atr_percent)):
+            raise ValueError("Non-finite daily indicator")
+
         trend = "Bullish" if current_price > ma20 > ma50 else "Bearish"
 
         trend_score = 70 if trend == "Bullish" else 40
@@ -192,13 +211,16 @@ def market_summary():
             "confidence": confidence,
             "confidence_label": "Strong" if confidence >= 65 else "Moderate",
             "alignment": "Bullish Alignment" if trend == "Bullish" else "Bearish Alignment",
-            "alignment_detail": "Live MA + RSI analysis",
+            "alignment_detail": "Daily MA + RSI analysis",
             "alignment_score": trend_score,
             "risk": risk,
             "risk_detail": f"ATR: {atr_percent:.2f}%",
             "risk_score": risk_score,
-            "market_status": "OPEN",
-            "last_update": "Live",
+            "market_status": "SESSION UNKNOWN",
+            "last_update": data.index[-1].date().isoformat(),
+            "data_source": "Yahoo Finance",
+            "data_symbol": "^HSI",
+            "data_interval": "1d",
             "auto_refresh": "30s",
             "rsi": rsi,
             "ma20": f"{ma20:,.2f}",
@@ -206,24 +228,13 @@ def market_summary():
             "atr_percent": atr_percent,
         }
 
-    except Exception as e:
-        return {
-            "price": "26,393.71",
-            "change": "-2.90 (-0.01%)",
-            "trend": "Bearish",
-            "trend_detail": f"Fallback data active: {str(e)}",
-            "confidence": 50,
-            "confidence_label": "Moderate",
-            "alignment": "Mixed Alignment",
-            "alignment_detail": "Fallback analysis",
-            "alignment_score": 50,
-            "risk": "Medium",
-            "risk_detail": "ATR: unavailable",
-            "risk_score": 55,
-            "market_status": "OPEN",
-            "last_update": "Fallback",
-            "auto_refresh": "30s",
-        }
+    except Exception as exc:
+        logger.warning("Market summary unavailable: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="HK50 daily index data unavailable. Market decisions are paused.",
+        ) from exc
+
 
 
 @app.get("/api/candles")

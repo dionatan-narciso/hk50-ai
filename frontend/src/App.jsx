@@ -4,6 +4,8 @@ import './App.css'
 
 export default function App() {
   const [market, setMarket] = useState(null)
+  const [marketUnavailable, setMarketUnavailable] = useState(false)
+  const [executionUnavailable, setExecutionUnavailable] = useState(false)
   const [candles, setCandles] = useState([])
   const [strategyLab, setStrategyLab] = useState([])
   const [parameterLab, setParameterLab] = useState([])
@@ -20,16 +22,36 @@ export default function App() {
 
   const fetchMarket = () => {
     fetch('http://127.0.0.1:8000/api/market-summary')
-      .then((res) => res.json())
-      .then((data) => setMarket(data))
-      .catch((err) => console.error('Backend error:', err))
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return res.json()
+      })
+      .then((data) => {
+        setMarket(data)
+        setMarketUnavailable(false)
+      })
+      .catch((err) => {
+        setMarket(null)
+        setMarketUnavailable(true)
+        console.error('Backend error:', err)
+      })
   }
 
   const loadExecutionEngine = () => {
     fetch('http://127.0.0.1:8000/api/ai-execution-engine')
-      .then((res) => res.json())
-      .then((data) => setExecution(data))
-      .catch((err) => console.error('Execution engine error:', err))
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return res.json()
+      })
+      .then((data) => {
+        setExecution(data)
+        setExecutionUnavailable(false)
+      })
+      .catch((err) => {
+        setExecution({})
+        setExecutionUnavailable(true)
+        console.error('Execution engine error:', err)
+      })
   }
 
   useEffect(() => {
@@ -157,6 +179,14 @@ export default function App() {
     return () => chart.remove()
   }, [candles])
 
+  if (marketUnavailable) {
+    return (
+      <div className="loading" role="status">
+        HK50 daily index data unavailable. Market decisions are paused. Retrying in the background.
+      </div>
+    )
+  }
+
   if (!market) {
     return <div className="loading">Loading HK50 data...</div>
   }
@@ -183,7 +213,7 @@ export default function App() {
 
         <div className="systemStatus">
           <strong>SYSTEM STATUS</strong>
-          <p>● All Systems Operational</p>
+          <p>● Daily index data available</p>
           <small>
             Data Source: Yahoo Finance
             <br />
@@ -211,7 +241,7 @@ export default function App() {
             </div>
 
             <div>
-              <small>LAST UPDATE</small>
+              <small>DAILY BAR DATE</small>
               <b>{market.last_update}</b>
             </div>
 
@@ -229,7 +259,7 @@ export default function App() {
             <p className={market.change.includes('-') ? 'red' : 'green'}>
               {market.change}
             </p>
-            <small>Live market pricing</small>
+            <small>Yahoo Finance daily index bar, not a broker quote</small>
           </div>
 
           <div className="summaryCard">
@@ -697,6 +727,10 @@ export default function App() {
           <div className="bottomPanel aiExecutionPanel">
             <div className="panelTitle">AI TRADE DECISION</div>
 
+            {executionUnavailable ? (
+              <p role="status">Decision engine unavailable. No current decision is shown.</p>
+            ) : (
+              <>
             <div className="executionGrid">
               <p>
                 STRATEGY{' '}
@@ -822,6 +856,8 @@ export default function App() {
               <br />
               VOTING ASSIST: {execution.voting_assist_reason || 'Not available'}
             </div>
+              </>
+            )}
           </div>
         </section>
       </main>

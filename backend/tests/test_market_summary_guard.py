@@ -1,0 +1,67 @@
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+from fastapi import HTTPException
+
+from app import main
+
+
+def daily_bars():
+    days = pd.date_range("2026-06-01", periods=60, freq="B", tz="Asia/Hong_Kong")
+    values = list(range(25000, 25060))
+    return pd.DataFrame(
+        {"Open": values, "High": [x + 5 for x in values],
+         "Low": [x - 5 for x in values], "Close": values}, index=days
+    )
+
+
+class MarketSummaryGuardTests(unittest.TestCase):
+    def assert_unavailable(self, endpoint):
+        with self.assertRaises(HTTPException) as raised:
+            endpoint()
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertNotIn("provider secret", raised.exception.detail)
+        self.assertIn("paused", raised.exception.detail)
+
+    @patch("yfinance.Ticker")
+    def test_valid_daily_bars_are_not_labelled_live_or_open(self, ticker):
+        ticker.return_value.history.return_value = daily_bars()
+        summary = main.market_summary()
+        self.assertEqual(summary["price"], "25,059.00")
+        self.assertEqual(summary["data_interval"], "1d")
+        self.assertEqual(summary["data_symbol"], "^HSI")
+        self.assertEqual(summary["last_update"], daily_bars().index[-1].date().isoformat())
+        self.assertEqual(summary["market_status"], "SESSION UNKNOWN")
+
+    @patch("yfinance.Ticker")
+    def test_invalid_bars_return_unavailable(self, ticker):
+        bars = daily_bars()
+        bad_high = bars.assign(High=1)
+        invalid = [bars.iloc[:2], bars.iloc[::-1],
+                   pd.concat([bars.iloc[:-1], bars.iloc[-2:-1]]),
+                   bars.assign(Close=float("nan")), bars.assign(Open=float("inf")),
+                   bad_high]
+        for data in invalid:
+            with self.subTest(days=len(data)):
+                ticker.return_value.history.return_value = data
+                self.assert_unavailable(main.market_summary)
+
+    @patch("app.main.load_open_position", return_value={"entry_price": 25000})
+    @patch("app.main.save_trade_journal_entry")
+    @patch("app.main.save_open_position")
+    @patch("app.main.clear_open_position")
+    @patch("app.main.run_automatic_signal_tracker")
+    @patch("app.main.generate_live_signal")
+    @patch("yfinance.Ticker")
+    def test_outage_blocks_all_dependent_market_decisions(self, ticker, *engines_and_writes):
+        ticker.return_value.history.side_effect = OSError("provider secret")
+        for endpoint in (
+            main.market_summary, main.automatic_signal_tracker, main.ai_execution_engine,
+            main.open_position, main.test_open_buy, main.test_open_sell,
+            main.test_close_position,
+        ):
+            with self.subTest(endpoint=endpoint.__name__):
+                self.assert_unavailable(endpoint)
+        for mock in engines_and_writes[:-1]:
+            mock.assert_not_called()
