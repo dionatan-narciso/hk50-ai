@@ -46,3 +46,9 @@ Explicit user-input simulation is outside this guard. The hourly chart separatel
 validates plotted candle structure, keeps timestamps in UTC, and clears invalid or
 unavailable responses. It remains indicative, with no completeness or freshness
 guarantee. Open paper positions retain identity without a current mark or P&L.
+
+### Instrument and data qualification
+
+See [the HK50 data qualification gate](docs/HK50_DATA_QUALIFICATION.md) for the
+proposed MHI benchmark, source restrictions and evidence required before scoring.
+The next no-cost step is a fixture-based offline qualification audit.
