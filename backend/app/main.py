@@ -1,6 +1,9 @@
+import logging
 from datetime import datetime
+from math import isfinite
+from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from app.trade_analytics import run_trade_analytics
 
@@ -53,6 +56,8 @@ from app.trade_context_analytics import get_trade_context_analytics
 
 from app.adaptive_entry_weight_tuner import tune_entry_weights
 
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
@@ -135,6 +140,23 @@ def trade_analytics():
     return run_trade_analytics()
 
 
+HONG_KONG = ZoneInfo("Asia/Hong_Kong")
+# An outage ceiling, not proof of the latest exchange session.
+MAX_DAILY_REFERENCE_AGE_DAYS = 7
+
+
+def hong_kong_today():
+    return datetime.now(HONG_KONG).date()
+
+
+def require_paper_mark(market_data):
+    if market_data.get("paper_mark_eligible") is not True:
+        raise HTTPException(
+            status_code=503,
+            detail="No eligible paper mark. Daily index reference bars cannot open or close paper positions.",
+        )
+
+
 @app.get("/api/market-summary")
 def market_summary():
     try:
@@ -146,8 +168,35 @@ def market_summary():
         ticker = yf.Ticker("^HSI")
         data = ticker.history(period="90d", interval="1d")
 
-        if data.empty or len(data) < 60:
-            raise ValueError("Not enough market data returned")
+        if (
+            not isinstance(data.index, pd.DatetimeIndex)
+            or data.index.tz is None
+            or data.index.hasnans
+            or not data.index.is_monotonic_increasing
+            or not data.index.is_unique
+        ):
+            raise ValueError("Invalid or unordered daily timestamps")
+
+        hk_dates = pd.Index(data.index.tz_convert(HONG_KONG).date)
+        today = hong_kong_today()
+        if not hk_dates.is_unique or (hk_dates > today).any():
+            raise ValueError("Duplicate or future Hong Kong dates")
+
+        # A provider's current-day daily row can still be partial.
+        data = data.loc[hk_dates < today]
+        if len(data) < 60:
+            raise ValueError("Not enough prior-day bars")
+        daily_bar_date = data.index[-1].tz_convert(HONG_KONG).date()
+        if (today - daily_bar_date).days > MAX_DAILY_REFERENCE_AGE_DAYS:
+            raise ValueError("Daily reference exceeds maximum age")
+
+        ohlc = data[["Open", "High", "Low", "Close"]]
+        if (
+            not all(isfinite(value) and value > 0 for value in ohlc.to_numpy().flat)
+            or (ohlc["High"] < ohlc[["Open", "Low", "Close"]].max(axis=1)).any()
+            or (ohlc["Low"] > ohlc[["Open", "High", "Close"]].min(axis=1)).any()
+        ):
+            raise ValueError("Invalid or unordered daily OHLC data")
 
         close = data["Close"]
         high = data["High"]
@@ -174,6 +223,9 @@ def market_summary():
 
         atr_percent = round((atr / current_price) * 100, 2)
 
+        if not all(isfinite(value) for value in (change, percent, ma20, ma50, rsi, atr_percent)):
+            raise ValueError("Non-finite daily indicator")
+
         trend = "Bullish" if current_price > ma20 > ma50 else "Bearish"
 
         trend_score = 70 if trend == "Bullish" else 40
@@ -192,13 +244,18 @@ def market_summary():
             "confidence": confidence,
             "confidence_label": "Strong" if confidence >= 65 else "Moderate",
             "alignment": "Bullish Alignment" if trend == "Bullish" else "Bearish Alignment",
-            "alignment_detail": "Live MA + RSI analysis",
+            "alignment_detail": "Daily MA + RSI analysis",
             "alignment_score": trend_score,
             "risk": risk,
             "risk_detail": f"ATR: {atr_percent:.2f}%",
             "risk_score": risk_score,
-            "market_status": "OPEN",
-            "last_update": "Live",
+            "market_status": "SESSION UNKNOWN",
+            "last_update": daily_bar_date.isoformat(),
+            "data_source": "Yahoo Finance",
+            "data_symbol": "^HSI",
+            "data_interval": "1d",
+            "data_purpose": "indicative_reference",
+            "paper_mark_eligible": False,
             "auto_refresh": "30s",
             "rsi": rsi,
             "ma20": f"{ma20:,.2f}",
@@ -206,24 +263,13 @@ def market_summary():
             "atr_percent": atr_percent,
         }
 
-    except Exception as e:
-        return {
-            "price": "26,393.71",
-            "change": "-2.90 (-0.01%)",
-            "trend": "Bearish",
-            "trend_detail": f"Fallback data active: {str(e)}",
-            "confidence": 50,
-            "confidence_label": "Moderate",
-            "alignment": "Mixed Alignment",
-            "alignment_detail": "Fallback analysis",
-            "alignment_score": 50,
-            "risk": "Medium",
-            "risk_detail": "ATR: unavailable",
-            "risk_score": 55,
-            "market_status": "OPEN",
-            "last_update": "Fallback",
-            "auto_refresh": "30s",
-        }
+    except Exception as exc:
+        logger.warning("Market summary unavailable: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="HK50 daily index data unavailable. Market decisions are paused.",
+        ) from exc
+
 
 
 @app.get("/api/candles")
@@ -234,28 +280,39 @@ def get_candles():
         ticker = yf.Ticker("^HSI")
         data = ticker.history(period="30d", interval="1h")
 
-        if data.empty:
-            raise ValueError("No candle data returned")
+        import pandas as pd
 
+        if (
+            data.empty
+            or not isinstance(data.index, pd.DatetimeIndex)
+            or data.index.tz is None
+            or data.index.hasnans
+            or not data.index.is_unique
+            or not data.index.is_monotonic_increasing
+        ):
+            raise ValueError("Missing or invalid candle timestamps")
         candles = []
-
-        for index, row in data.tail(80).iterrows():
+        for timestamp, row in data.tail(80).iterrows():
+            o, h, low, c = (float(row[name]) for name in ("Open", "High", "Low", "Close"))
+            if (
+                not all(isfinite(value) and value > 0 for value in (o, h, low, c))
+                or h < max(o, low, c)
+                or low > min(o, h, c)
+            ):
+                raise ValueError("Invalid indicative candle")
             candles.append({
-                "time": index.strftime("%Y-%m-%d %H:%M"),
-                "open": round(row["Open"], 2),
-                "high": round(row["High"], 2),
-                "low": round(row["Low"], 2),
-                "close": round(row["Close"], 2),
-                "volume": int(row["Volume"]) if row["Volume"] else 0,
+                "time": timestamp.tz_convert("UTC").isoformat().replace("+00:00", "Z"),
+                "open": o,
+                "high": h,
+                "low": low,
+                "close": c,
             })
 
-        return {"candles": candles}
+        return {"candles": candles, "data_purpose": "indicative_reference", "timezone": "UTC"}
 
-    except Exception as e:
-        return {
-            "error": str(e),
-            "candles": []
-        }
+    except Exception as exc:
+        logger.warning("Indicative candles unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Indicative index candles unavailable.") from exc
 
 
 @app.get("/api/strategy-lab")
@@ -318,6 +375,7 @@ def live_learning_feed():
 @app.get("/api/automatic-signal-tracker")
 def automatic_signal_tracker():
     market_data = market_summary()
+    require_paper_mark(market_data)
     live_signal = generate_live_signal(market_data)
 
     current_price = float(str(market_data.get("price", 0)).replace(",", ""))
@@ -366,7 +424,7 @@ def ai_execution_engine():
 
     tracker_status = {
         "open_position": "NONE",
-        "tracker_status": "IDLE"
+        "tracker_status": "PAUSED"
     }
 
     if open_position_data:
@@ -374,9 +432,10 @@ def ai_execution_engine():
             f'{open_position_data["signal"]} @ '
             f'{open_position_data["entry_price"]}'
         )
-        tracker_status["tracker_status"] = "ACTIVE"
 
     return {
+        "decision_mode": "indicative_reference",
+        "paper_mark_eligible": False,
         "strategy": live_signal.get("strategy_used"),
         "raw_signal": live_signal.get("raw_strategy_signal"),
         "final_signal": live_signal.get("signal"),
@@ -477,24 +536,7 @@ def test_live_memory():
 
 @app.get("/api/open-position")
 def open_position():
-    market_data = market_summary()
-    current_price = float(str(market_data.get("price", 0)).replace(",", ""))
-
-    research_director_data = run_research_director()
-
-    position_size = calculate_position_size(
-        confidence=research_director_data.get("confidence_score", 0),
-        risk=market_data.get("risk", "Medium"),
-        live_score=research_director_data.get("live_score", 0),
-        robustness=(
-            research_director_data.get("most_robust", {}) or {}
-        ).get("robustness", "UNKNOWN")
-    )
-
-    return get_open_position_status(
-        current_price=current_price,
-        position_size=position_size.get("position_size_label")
-    )
+    return get_open_position_status()
 
 
 @app.get("/api/equity-curve")
@@ -515,6 +557,7 @@ def live_strategy_performance():
 @app.get("/api/test-open-buy")
 def test_open_buy():
     market_data = market_summary()
+    require_paper_mark(market_data)
     current_price = float(str(market_data.get("price", 0)).replace(",", ""))
 
     position = {
@@ -546,6 +589,7 @@ def test_open_buy():
 @app.get("/api/test-open-sell")
 def test_open_sell():
     market_data = market_summary()
+    require_paper_mark(market_data)
     current_price = float(str(market_data.get("price", 0)).replace(",", ""))
 
     position = {
@@ -585,6 +629,7 @@ def test_close_position():
         }
 
     market_data = market_summary()
+    require_paper_mark(market_data)
     current_price = float(str(market_data.get("price", 0)).replace(",", ""))
 
     entry_price = float(open_position["entry_price"])

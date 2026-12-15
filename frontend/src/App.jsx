@@ -4,6 +4,8 @@ import './App.css'
 
 export default function App() {
   const [market, setMarket] = useState(null)
+  const [marketUnavailable, setMarketUnavailable] = useState(false)
+  const [executionUnavailable, setExecutionUnavailable] = useState(false)
   const [candles, setCandles] = useState([])
   const [strategyLab, setStrategyLab] = useState([])
   const [parameterLab, setParameterLab] = useState([])
@@ -18,31 +20,42 @@ export default function App() {
 
   const chartRef = useRef()
 
-  const fetchMarket = () => {
-    fetch('http://127.0.0.1:8000/api/market-summary')
-      .then((res) => res.json())
-      .then((data) => setMarket(data))
-      .catch((err) => console.error('Backend error:', err))
-  }
-
-  const loadExecutionEngine = () => {
-    fetch('http://127.0.0.1:8000/api/ai-execution-engine')
-      .then((res) => res.json())
-      .then((data) => setExecution(data))
-      .catch((err) => console.error('Execution engine error:', err))
-  }
+  const marketReady = Boolean(market) && !marketUnavailable
 
   useEffect(() => {
+    let activeRequest
     const loadDashboard = () => {
-      fetchMarket()
-      loadExecutionEngine()
+      activeRequest?.abort()
+      const controller = new AbortController()
+      activeRequest = controller
+      const { signal } = controller
+
+      const load = async (path, setData, setUnavailable, emptyValue) => {
+        try {
+          const res = await fetch(`http://127.0.0.1:8000/api/${path}`, { signal })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const data = await res.json()
+          if (signal.aborted) return
+          setData(data)
+          setUnavailable(false)
+        } catch (err) {
+          if (signal.aborted) return
+          setData(emptyValue)
+          setUnavailable(true)
+          console.error(`${path} error:`, err)
+        }
+      }
+
+      load('market-summary', setMarket, setMarketUnavailable, null)
+      load('ai-execution-engine', setExecution, setExecutionUnavailable, {})
     }
 
     loadDashboard()
-
     const interval = setInterval(loadDashboard, 30000)
-
-    return () => clearInterval(interval)
+    return () => {
+      clearInterval(interval)
+      activeRequest?.abort()
+    }
   }, [])
 
   useEffect(() => {
@@ -93,22 +106,50 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    const fetchCandles = () => {
-      fetch('http://127.0.0.1:8000/api/candles')
-        .then((res) => res.json())
-        .then((data) => setCandles(data.candles || []))
-        .catch((err) => console.error('Candle API error:', err))
+    let activeRequest
+    const fetchCandles = async () => {
+      activeRequest?.abort()
+      const controller = new AbortController()
+      activeRequest = controller
+      const { signal } = controller
+      try {
+        const res = await fetch('http://127.0.0.1:8000/api/candles', { signal })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const data = await res.json()
+        const rows = data.candles
+        if (
+          data.data_purpose !== 'indicative_reference' ||
+          data.timezone !== 'UTC' ||
+          !Array.isArray(rows) ||
+          rows.length === 0 ||
+          rows.some((row, i) =>
+            !row || typeof row.time !== 'string' || !row.time.endsWith('Z') ||
+            !Number.isFinite(Date.parse(row.time)) ||
+            (i > 0 && Date.parse(row.time) <= Date.parse(rows[i - 1].time)) ||
+            ![row.open, row.high, row.low, row.close].every(
+              (value) => Number.isFinite(value) && value > 0,
+            ) ||
+            row.high < Math.max(row.open, row.low, row.close) ||
+            row.low > Math.min(row.open, row.high, row.close)
+          )
+        ) throw new Error('Invalid indicative chart data')
+        if (!signal.aborted) setCandles(rows)
+      } catch (err) {
+        if (signal.aborted) return
+        setCandles([])
+        console.error('Candle API error:', err)
+      }
     }
-
     fetchCandles()
-
     const interval = setInterval(fetchCandles, 30000)
-
-    return () => clearInterval(interval)
+    return () => {
+      clearInterval(interval)
+      activeRequest?.abort()
+    }
   }, [])
 
   useEffect(() => {
-    if (!chartRef.current || candles.length === 0) return
+    if (!marketReady || !chartRef.current || candles.length === 0) return
 
     chartRef.current.innerHTML = ''
 
@@ -140,22 +181,24 @@ export default function App() {
       wickDownColor: '#ff5577',
     })
 
-    const formatted = candles
-      .filter((c) => c.open && c.high && c.low && c.close && c.time)
-      .map((c) => ({
-        time: Math.floor(new Date(c.time.replace(' ', 'T')).getTime() / 1000),
-        open: Number(c.open),
-        high: Number(c.high),
-        low: Number(c.low),
-        close: Number(c.close),
-      }))
-      .filter((c) => Number.isFinite(c.time))
+    const formatted = candles.map((row) => ({
+      ...row,
+      time: Date.parse(row.time) / 1000,
+    }))
 
     candlestickSeries.setData(formatted)
     chart.timeScale().fitContent()
 
     return () => chart.remove()
-  }, [candles])
+  }, [candles, marketReady])
+
+  if (marketUnavailable) {
+    return (
+      <div className="loading" role="status">
+        HK50 daily index data unavailable. Market decisions are paused. Retrying in the background.
+      </div>
+    )
+  }
 
   if (!market) {
     return <div className="loading">Loading HK50 data...</div>
@@ -183,7 +226,7 @@ export default function App() {
 
         <div className="systemStatus">
           <strong>SYSTEM STATUS</strong>
-          <p>● All Systems Operational</p>
+          <p>● Daily index data available</p>
           <small>
             Data Source: Yahoo Finance
             <br />
@@ -211,7 +254,7 @@ export default function App() {
             </div>
 
             <div>
-              <small>LAST UPDATE</small>
+              <small>DAILY BAR DATE</small>
               <b>{market.last_update}</b>
             </div>
 
@@ -229,7 +272,7 @@ export default function App() {
             <p className={market.change.includes('-') ? 'red' : 'green'}>
               {market.change}
             </p>
-            <small>Live market pricing</small>
+            <small>Yahoo Finance daily index bar, not a broker quote</small>
           </div>
 
           <div className="summaryCard">
@@ -354,7 +397,7 @@ export default function App() {
           <div className="chartPanel">
             <div className="chartTop">
               <div className="chartTitleRow">
-                <strong>HK50 PRICE CHART (1H)</strong>
+                <strong>HK50 INDEX REFERENCE (1H, UTC)</strong>
 
                 <span>
                   Analytics:{' '}
@@ -364,7 +407,7 @@ export default function App() {
 
               <div className="chartTabs">
                 <span className="activeTab">1H</span>
-                <span>Live</span>
+                <span>{candles.length ? 'Indicative' : 'Chart data unavailable'}</span>
               </div>
             </div>
 
@@ -695,8 +738,13 @@ export default function App() {
           </div>
 
           <div className="bottomPanel aiExecutionPanel">
-            <div className="panelTitle">AI TRADE DECISION</div>
+            <div className="panelTitle">INDICATIVE RESEARCH SIGNAL</div>
+            <p>Index reference only. Paper position updates are paused.</p>
 
+            {executionUnavailable ? (
+              <p role="status">Decision engine unavailable. No current decision is shown.</p>
+            ) : (
+              <>
             <div className="executionGrid">
               <p>
                 STRATEGY{' '}
@@ -822,6 +870,8 @@ export default function App() {
               <br />
               VOTING ASSIST: {execution.voting_assist_reason || 'Not available'}
             </div>
+              </>
+            )}
           </div>
         </section>
       </main>
