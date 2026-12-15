@@ -280,28 +280,39 @@ def get_candles():
         ticker = yf.Ticker("^HSI")
         data = ticker.history(period="30d", interval="1h")
 
-        if data.empty:
-            raise ValueError("No candle data returned")
+        import pandas as pd
 
+        if (
+            data.empty
+            or not isinstance(data.index, pd.DatetimeIndex)
+            or data.index.tz is None
+            or data.index.hasnans
+            or not data.index.is_unique
+            or not data.index.is_monotonic_increasing
+        ):
+            raise ValueError("Missing or invalid candle timestamps")
         candles = []
-
-        for index, row in data.tail(80).iterrows():
+        for timestamp, row in data.tail(80).iterrows():
+            o, h, low, c = (float(row[name]) for name in ("Open", "High", "Low", "Close"))
+            if (
+                not all(isfinite(value) and value > 0 for value in (o, h, low, c))
+                or h < max(o, low, c)
+                or low > min(o, h, c)
+            ):
+                raise ValueError("Invalid indicative candle")
             candles.append({
-                "time": index.strftime("%Y-%m-%d %H:%M"),
-                "open": round(row["Open"], 2),
-                "high": round(row["High"], 2),
-                "low": round(row["Low"], 2),
-                "close": round(row["Close"], 2),
-                "volume": int(row["Volume"]) if row["Volume"] else 0,
+                "time": timestamp.tz_convert("UTC").isoformat().replace("+00:00", "Z"),
+                "open": o,
+                "high": h,
+                "low": low,
+                "close": c,
             })
 
-        return {"candles": candles}
+        return {"candles": candles, "data_purpose": "indicative_reference", "timezone": "UTC"}
 
-    except Exception as e:
-        return {
-            "error": str(e),
-            "candles": []
-        }
+    except Exception as exc:
+        logger.warning("Indicative candles unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Indicative index candles unavailable.") from exc
 
 
 @app.get("/api/strategy-lab")
@@ -525,24 +536,7 @@ def test_live_memory():
 
 @app.get("/api/open-position")
 def open_position():
-    market_data = market_summary()
-    current_price = float(str(market_data.get("price", 0)).replace(",", ""))
-
-    research_director_data = run_research_director()
-
-    position_size = calculate_position_size(
-        confidence=research_director_data.get("confidence_score", 0),
-        risk=market_data.get("risk", "Medium"),
-        live_score=research_director_data.get("live_score", 0),
-        robustness=(
-            research_director_data.get("most_robust", {}) or {}
-        ).get("robustness", "UNKNOWN")
-    )
-
-    return get_open_position_status(
-        current_price=current_price,
-        position_size=position_size.get("position_size_label")
-    )
+    return get_open_position_status()
 
 
 @app.get("/api/equity-curve")

@@ -106,18 +106,46 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    const fetchCandles = () => {
-      fetch('http://127.0.0.1:8000/api/candles')
-        .then((res) => res.json())
-        .then((data) => setCandles(data.candles || []))
-        .catch((err) => console.error('Candle API error:', err))
+    let activeRequest
+    const fetchCandles = async () => {
+      activeRequest?.abort()
+      const controller = new AbortController()
+      activeRequest = controller
+      const { signal } = controller
+      try {
+        const res = await fetch('http://127.0.0.1:8000/api/candles', { signal })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const data = await res.json()
+        const rows = data.candles
+        if (
+          data.data_purpose !== 'indicative_reference' ||
+          data.timezone !== 'UTC' ||
+          !Array.isArray(rows) ||
+          rows.length === 0 ||
+          rows.some((row, i) =>
+            !row || typeof row.time !== 'string' || !row.time.endsWith('Z') ||
+            !Number.isFinite(Date.parse(row.time)) ||
+            (i > 0 && Date.parse(row.time) <= Date.parse(rows[i - 1].time)) ||
+            ![row.open, row.high, row.low, row.close].every(
+              (value) => Number.isFinite(value) && value > 0,
+            ) ||
+            row.high < Math.max(row.open, row.low, row.close) ||
+            row.low > Math.min(row.open, row.high, row.close)
+          )
+        ) throw new Error('Invalid indicative chart data')
+        if (!signal.aborted) setCandles(rows)
+      } catch (err) {
+        if (signal.aborted) return
+        setCandles([])
+        console.error('Candle API error:', err)
+      }
     }
-
     fetchCandles()
-
     const interval = setInterval(fetchCandles, 30000)
-
-    return () => clearInterval(interval)
+    return () => {
+      clearInterval(interval)
+      activeRequest?.abort()
+    }
   }, [])
 
   useEffect(() => {
@@ -153,16 +181,10 @@ export default function App() {
       wickDownColor: '#ff5577',
     })
 
-    const formatted = candles
-      .filter((c) => c.open && c.high && c.low && c.close && c.time)
-      .map((c) => ({
-        time: Math.floor(new Date(c.time.replace(' ', 'T')).getTime() / 1000),
-        open: Number(c.open),
-        high: Number(c.high),
-        low: Number(c.low),
-        close: Number(c.close),
-      }))
-      .filter((c) => Number.isFinite(c.time))
+    const formatted = candles.map((row) => ({
+      ...row,
+      time: Date.parse(row.time) / 1000,
+    }))
 
     candlestickSeries.setData(formatted)
     chart.timeScale().fitContent()
@@ -375,7 +397,7 @@ export default function App() {
           <div className="chartPanel">
             <div className="chartTop">
               <div className="chartTitleRow">
-                <strong>HK50 PRICE CHART (1H)</strong>
+                <strong>HK50 INDEX REFERENCE (1H, UTC)</strong>
 
                 <span>
                   Analytics:{' '}
@@ -385,7 +407,7 @@ export default function App() {
 
               <div className="chartTabs">
                 <span className="activeTab">1H</span>
-                <span>Live</span>
+                <span>{candles.length ? 'Indicative' : 'Chart data unavailable'}</span>
               </div>
             </div>
 

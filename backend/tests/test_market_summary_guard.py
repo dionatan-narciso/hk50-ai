@@ -61,7 +61,7 @@ class MarketSummaryGuardTests(unittest.TestCase):
         ticker.return_value.history.side_effect = OSError("provider secret")
         for endpoint in (
             main.market_summary, main.automatic_signal_tracker, main.ai_execution_engine,
-            main.open_position, main.test_open_buy, main.test_open_sell,
+            main.test_open_buy, main.test_open_sell,
             main.test_close_position,
         ):
             with self.subTest(endpoint=endpoint.__name__):
@@ -113,3 +113,35 @@ class MarketSummaryGuardTests(unittest.TestCase):
                 endpoint()
         for mock in mocks[:-2]:
             mock.assert_not_called()
+
+    @patch("yfinance.Ticker")
+    @patch("app.open_position_manager.load_open_position", return_value={
+        "symbol": "HK50", "signal": "BUY", "entry_price": 25000
+    })
+    def test_open_position_identity_is_readable_without_any_feed_mark(self, _position, ticker):
+        result = main.open_position()
+        self.assertEqual(result["symbol"], "HK50")
+        self.assertEqual(result["entry_price"], 25000)
+        self.assertEqual(result["mark_status"], "UNAVAILABLE")
+        self.assertIsNone(result["current_price"])
+        self.assertIsNone(result["unrealised_return"])
+        ticker.assert_not_called()
+
+    @patch("yfinance.Ticker")
+    def test_candles_keep_real_utc_timestamp_without_live_claim(self, ticker):
+        ticker.return_value.history.return_value = daily_bars().iloc[:1]
+        result = main.get_candles()
+        self.assertEqual(result["data_purpose"], "indicative_reference")
+        self.assertEqual(result["timezone"], "UTC")
+        self.assertEqual(result["candles"][0]["time"], "2026-05-31T16:00:00Z")
+
+    @patch("yfinance.Ticker")
+    def test_invalid_or_unavailable_candles_fail_closed(self, ticker):
+        ticker.return_value.history.return_value = daily_bars().assign(High=1)
+        with self.assertRaisesRegex(HTTPException, "Indicative index candles unavailable") as invalid:
+            main.get_candles()
+        self.assertEqual(invalid.exception.status_code, 503)
+        ticker.return_value.history.side_effect = OSError("private provider error")
+        with self.assertRaisesRegex(HTTPException, "Indicative index candles unavailable") as outage:
+            main.get_candles()
+        self.assertEqual(outage.exception.status_code, 503)

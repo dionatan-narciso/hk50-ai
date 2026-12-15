@@ -42,6 +42,7 @@ closed on prolonged staleness, but does not certify the expected latest session,
 exchange holidays, completeness or provider freshness. No daily index reference
 may open, close, or automatically mark a paper position. Research signals and
 read-only views may use the eligible display bar as reference, not as a fill.
-Explicit test/simulation routes that use user-supplied inputs and the separate
-intraday candle chart are outside this guard. Do not interpret their output as
-current executable quotes.
+Explicit user-input simulation is outside this guard. The hourly chart separately
+validates plotted candle structure, keeps timestamps in UTC, and clears invalid or
+unavailable responses. It remains indicative, with no completeness or freshness
+guarantee. Open paper positions retain identity without a current mark or P&L.
