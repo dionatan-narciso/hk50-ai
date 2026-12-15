@@ -20,51 +20,42 @@ export default function App() {
 
   const chartRef = useRef()
 
-  const fetchMarket = () => {
-    fetch('http://127.0.0.1:8000/api/market-summary')
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return res.json()
-      })
-      .then((data) => {
-        setMarket(data)
-        setMarketUnavailable(false)
-      })
-      .catch((err) => {
-        setMarket(null)
-        setMarketUnavailable(true)
-        console.error('Backend error:', err)
-      })
-  }
-
-  const loadExecutionEngine = () => {
-    fetch('http://127.0.0.1:8000/api/ai-execution-engine')
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return res.json()
-      })
-      .then((data) => {
-        setExecution(data)
-        setExecutionUnavailable(false)
-      })
-      .catch((err) => {
-        setExecution({})
-        setExecutionUnavailable(true)
-        console.error('Execution engine error:', err)
-      })
-  }
+  const marketReady = Boolean(market) && !marketUnavailable
 
   useEffect(() => {
+    let activeRequest
     const loadDashboard = () => {
-      fetchMarket()
-      loadExecutionEngine()
+      activeRequest?.abort()
+      const controller = new AbortController()
+      activeRequest = controller
+      const { signal } = controller
+
+      const load = async (path, setData, setUnavailable, emptyValue) => {
+        try {
+          const res = await fetch(`http://127.0.0.1:8000/api/${path}`, { signal })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const data = await res.json()
+          if (signal.aborted) return
+          setData(data)
+          setUnavailable(false)
+        } catch (err) {
+          if (signal.aborted) return
+          setData(emptyValue)
+          setUnavailable(true)
+          console.error(`${path} error:`, err)
+        }
+      }
+
+      load('market-summary', setMarket, setMarketUnavailable, null)
+      load('ai-execution-engine', setExecution, setExecutionUnavailable, {})
     }
 
     loadDashboard()
-
     const interval = setInterval(loadDashboard, 30000)
-
-    return () => clearInterval(interval)
+    return () => {
+      clearInterval(interval)
+      activeRequest?.abort()
+    }
   }, [])
 
   useEffect(() => {
@@ -130,7 +121,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!chartRef.current || candles.length === 0) return
+    if (!marketReady || !chartRef.current || candles.length === 0) return
 
     chartRef.current.innerHTML = ''
 
@@ -177,7 +168,7 @@ export default function App() {
     chart.timeScale().fitContent()
 
     return () => chart.remove()
-  }, [candles])
+  }, [candles, marketReady])
 
   if (marketUnavailable) {
     return (
