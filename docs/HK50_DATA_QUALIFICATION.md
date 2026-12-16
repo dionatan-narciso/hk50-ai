@@ -26,3 +26,22 @@ A publicly visible product description is not a licence for automated collection
 4. Keep original discovery and withheld windows untouched. Compare with no-trade and a fixed, simple baseline under identical execution assumptions. If data fails qualification or sample size is insufficient, report that instead of rerunning newly chosen windows.
 
 Next no-cost implementation: an offline manifest and fixture validation harness, with explicit rights and data-quality failures. Reuse existing audit components before adding code; synthetic test results validate software only, not a trading edge.
+
+## Offline manifest preflight
+
+From the repository root, run `python backend/scripts/preflight_research_data.py MANIFEST ARTIFACT --use signal-research`
+(or use `execution-research` for a separately identified listed contract).
+Version 1 JSON requires:
+
+- `version`: integer `1`; `sha256`: lowercase SHA-256 of the local artifact.
+- `source`: `provider`, `dataset_id`, `dataset_version` and `manifest_owner`.
+- `instrument`: `symbol` and `kind` (`cash-index` or `listed-future`); for execution research,
+  also `venue` and `contract_id` for a specific contract.
+- `rights`: `status` of `review_recorded`, `terms_version`, a private `review_reference` and
+  `uses` listing the covered research purpose(s).
+
+Exit 0 and `preflight_passed` mean the manifest's declarations are internally consistent and
+the local SHA-256 matches. Exit 1 blocks the preflight and reports a reason. This does not
+verify the source or rights declarations, qualify a dataset, approve publishing, or validate
+calendar, quotes, timestamps, costs or strategy results. Keep actual manifests and datasets
+outside this public repository. Synthetic inputs and failure cases live in the CLI tests.
