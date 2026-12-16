@@ -51,4 +51,6 @@ guarantee. Open paper positions retain identity without a current mark or P&L.
 
 See [the HK50 data qualification gate](docs/HK50_DATA_QUALIFICATION.md) for the
 proposed MHI benchmark, source restrictions and evidence required before scoring.
-The next no-cost step is a fixture-based offline qualification audit.
+An offline manifest preflight is available. The next step is to test the draft
+coverage and quote protocol with synthetic fixtures; real-data scoring is blocked
+until dataset rights, exact contracts and coverage evidence are independently verified.

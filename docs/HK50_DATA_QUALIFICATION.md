@@ -1,6 +1,6 @@
 # HK50 data qualification gate
 
-Status: source and instrument desk review, 16 December 2026 (Auckland). No market records have been downloaded, licensed, qualified or used in a new performance run for this decision.
+Status: source desk review and draft coverage protocol, 17 December 2026 (Auckland). No market records have been downloaded, licensed, qualified or used in a new performance run for this decision.
 
 ## Instrument decision
 
@@ -25,7 +25,7 @@ A publicly visible product description is not a licence for automated collection
 3. Use actual expiry quotes, with a predeclared roll and next eligible quote strictly after signal availability. Report spread, slippage, exchange/broker fees, rollover and margin/currency assumptions separately. Do not report net performance if a required cost is unknown; label scenarios as estimates.
 4. Keep original discovery and withheld windows untouched. Compare with no-trade and a fixed, simple baseline under identical execution assumptions. If data fails qualification or sample size is insufficient, report that instead of rerunning newly chosen windows.
 
-Next no-cost implementation: an offline manifest and fixture validation harness, with explicit rights and data-quality failures. Reuse existing audit components before adding code; synthetic test results validate software only, not a trading edge.
+The offline manifest preflight below is implemented. The next qualification step is a separate, returns-blind coverage and quote audit. Reuse existing raw-bar audit components; do not change earlier frozen evidence.
 
 ## Offline manifest preflight
 
@@ -45,3 +45,21 @@ the local SHA-256 matches. Exit 1 blocks the preflight and reports a reason. Thi
 verify the source or rights declarations, qualify a dataset, approve publishing, or validate
 calendar, quotes, timestamps, costs or strategy results. Keep actual manifests and datasets
 outside this public repository. Synthetic inputs and failure cases live in the CLI tests.
+
+
+## Coverage and quote audit protocol
+
+**Status: proposed; no windows, datasets or fills have been qualified.** Before accessing records, independently verify permitted use and storage for the specific source and dataset. Freeze the provider schema, contract identifiers and expiries, coverage date ranges, calendar revision, exclusions, sample rules and roll rule in a private manifest. A preflight pass is not permission or coverage evidence.
+
+| Required case | Evidence to retain before scoring |
+| --- | --- |
+| Ordinary trading day | Expected continuous segments and known breaks, first/last valid quote per segment, and any missing source sequence ranges. |
+| Overnight boundary | UTC event and availability times alongside the provider's trading date and Hong Kong local date; validate dates around local midnight against the recorded assignment rule. |
+| Shortened or closed session | Applicable exchange notice or calendar entry. A scheduled closure is not a missing record; an unexplained open segment is a gap. |
+| Expiry and roll | Exact front and next contract IDs, expiry-specific close, and independent quote coverage on both sides of the frozen roll. Do not combine prices from different expiries into a fill. |
+
+Use the [HKEX derivatives trading hours](https://www.hkex.com.hk/Services/Trading-hours-and-Severe-Weather-Arrangements/Trading-Hours/Derivatives-Market?sc_lang=en) and the applicable date-specific notices, rather than assuming today's calendar applies to historical samples. For each required case, record expected versus observed segments, event and sequence counts, duplicates/cancellations, invalid or crossed quotes, and each unresolved gap. A gap is not repaired with prices from another segment or the index. Keep all failed cases and their reason codes.
+
+**Quote eligibility:** Require a contract-level, positive bid and ask in valid tick increments, positive displayed size, an uncrossed market and documented event order. Select the first eligible observation strictly after both signal availability and the frozen order-arrival assumption, in the same continuous session and within the frozen wait limit. If the quote is absent, stale, ambiguous at the timestamp resolution, or has insufficient displayed size for the simulated order, record no fill. Do not assume that a trade print or candle is a quote, or that displayed size guarantees a fill. Buy-at-ask/sell-at-bid is a conservative starting model relative to mid-price, not an assurance of execution; slippage, fees and rollover remain separate inputs.
+
+**Gate:** Require evidence for all four cases and zero unresolved critical ambiguities in the windows proposed for scoring. Missing rights, unclear sequence/timestamp semantics, a failed case, or unspecified execution assumptions keeps the gate closed. Synthetic fixtures may exercise these decisions; they cannot resolve the licensed-feed gate. Freeze numeric wait and staleness limits before looking at returns, justified by timestamp precision and intended paper workflow. Retain those settings, denominators and reason counts even when the gate blocks the run.
