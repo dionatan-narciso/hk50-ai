@@ -63,3 +63,20 @@ Use the [HKEX derivatives trading hours](https://www.hkex.com.hk/Services/Tradin
 **Quote eligibility:** Require a contract-level, positive bid and ask in valid tick increments, positive displayed size, an uncrossed market and documented event order. Select the first eligible observation strictly after both signal availability and the frozen order-arrival assumption, in the same continuous session and within the frozen wait limit. If the quote is absent, stale, ambiguous at the timestamp resolution, or has insufficient displayed size for the simulated order, record no fill. Do not assume that a trade print or candle is a quote, or that displayed size guarantees a fill. Buy-at-ask/sell-at-bid is a conservative starting model relative to mid-price, not an assurance of execution; slippage, fees and rollover remain separate inputs.
 
 **Gate:** Require evidence for all four cases and zero unresolved critical ambiguities in the windows proposed for scoring. Missing rights, unclear sequence/timestamp semantics, a failed case, or unspecified execution assumptions keeps the gate closed. Synthetic fixtures may exercise these decisions; they cannot resolve the licensed-feed gate. Freeze numeric wait and staleness limits before looking at returns, justified by timestamp precision and intended paper workflow. Retain those settings, denominators and reason counts even when the gate blocks the run.
+
+### Synthetic half-day regression
+
+The boundary fixtures use 28 January 2025, when HKEX published a
+[cash half-day](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2024/ce_SEHK_CT_063_2024.pdf#page=2)
+and [shortened stock-index futures hours](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/HKFE/2024/MO_DT_278_24_e.pdf#page=2).
+The [expiry schedule](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/HKFE/2024/MO_DT_114_24_e.pdf#page=5)
+separates January's last trading day (27 January) from its final settlement
+(28 January). A synthetic 03:30–04:30 UTC cash interval crosses the 04:00
+[continuous cash close](https://www.hkex.com.hk/Global/Exchange/FAQ/Securities-Market/Trading?sc_lang=en); the relevant futures session ends later. This does not
+diagnose a provider's missing bar or establish the meaning of its timestamp.
+
+From `backend/`, run `python -m unittest discover -s tests -p 'test_research_boundaries.py'`.
+The offline probes check declared continuous-session and single-observation
+boundaries. They do not ingest data, reconstruct order books, verify quote-event
+freshness, select the first observation, model fills or produce returns. Wait
+limits, prices, order sizes and contract IDs in the fixtures are synthetic.
