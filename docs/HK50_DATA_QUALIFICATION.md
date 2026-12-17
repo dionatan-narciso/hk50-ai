@@ -80,3 +80,20 @@ The offline probes check declared continuous-session and single-observation
 boundaries. They do not ingest data, reconstruct order books, verify quote-event
 freshness, select the first observation, model fills or produce returns. Wait
 limits, prices, order sizes and contract IDs in the fixtures are synthetic.
+
+### Signal expiry across session boundaries
+
+The conservative research default is **no carryover**: signal availability,
+assumed order arrival and the quote observation must belong to the same
+continuous session segment. A lunch break or overnight closure requires a fresh
+eligible signal in the new segment. The probe does not link signals to contract
+rolls; a research run must enforce that separately. A change in the UTC
+calendar date does not itself end a documented continuous segment.
+
+The offline probe requires a positive maximum signal age and checks it at both
+order arrival and quote availability, separately from the post-order wait.
+An observation exactly at the age limit can qualify only if it still meets
+the strict after-order and before-session-close rules. This policy is exercised
+with synthetic limits only. An actual research run must freeze the live-data
+interpretation and limits before scoring; this probe does not establish event
+freshness, select a quote or place orders.

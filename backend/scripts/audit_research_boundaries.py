@@ -40,10 +40,11 @@ def cash_bar_reason(session, start, end):
 
 
 def quote_reason(*, session, contract, last_trading_date, signal_at, order_at,
-                 max_wait, side, quantity, quote):
+                 max_wait, max_signal_age, side, quantity, quote):
     """Check one explicitly selected observation; no price or fill is produced."""
     if (not _valid_session(session) or not _utc(signal_at, order_at)
             or not isinstance(max_wait, timedelta) or max_wait <= timedelta(0)
+            or not isinstance(max_signal_age, timedelta) or max_signal_age <= timedelta(0)
             or type(quantity) is not int or quantity < 1
             or side not in ("buy", "sell")
             or not isinstance(contract, str) or not contract.strip()
@@ -51,6 +52,10 @@ def quote_reason(*, session, contract, last_trading_date, signal_at, order_at,
             or not signal_at <= order_at
             or not session.starts_at <= order_at < session.ends_at):
         return "invalid_order_window"
+    if signal_at < session.starts_at:
+        return "signal_from_prior_segment"
+    if order_at - signal_at > max_signal_age:
+        return "signal_expired"
     if session.trading_date > last_trading_date:
         return "contract_expired"
     if quote is None:
@@ -61,6 +66,8 @@ def quote_reason(*, session, contract, last_trading_date, signal_at, order_at,
         return "quote_not_strictly_after_order"
     if quote.available_at >= session.ends_at or quote.available_at - order_at > max_wait:
         return "quote_outside_window"
+    if quote.available_at - signal_at > max_signal_age:
+        return "signal_expired"
     values = (quote.bid_ticks, quote.ask_ticks, quote.bid_size, quote.ask_size)
     if (any(type(value) is not int or value <= 0 for value in values)
             or quote.bid_ticks > quote.ask_ticks):

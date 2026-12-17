@@ -20,6 +20,7 @@ class BoundaryTests(unittest.TestCase):
     def check_quote(self, expected, **overrides):
         case = dict(session=FUTURES, contract="DEMO-FEB", last_trading_date=date(2025, 2, 27),
                     signal_at=at(4, 2), order_at=at(4, 3), max_wait=timedelta(seconds=5),
+                    max_signal_age=timedelta(minutes=2),
                     side="buy", quantity=2, quote=Quote("DEMO-FEB", at(4, 3, 2), 99, 100, 2, 3))
         case.update(overrides)
         self.assertEqual(quote_reason(**case), expected)
@@ -63,3 +64,31 @@ class BoundaryTests(unittest.TestCase):
 
     def test_sell_requires_bid_size(self):
         self.check_quote("insufficient_size", side="sell", quantity=3)
+
+    def test_signal_before_segment_start_cannot_carry_over(self):
+        self.check_quote("signal_from_prior_segment", session=Session(at(4, 3), at(4, 30), DAY))
+
+    def test_signal_at_segment_start_is_allowed(self):
+        self.check_quote("boundary_eligible", session=Session(at(4, 2), at(4, 30), DAY))
+
+    def test_signal_must_remain_fresh_when_order_arrives(self):
+        self.check_quote("signal_expired", max_signal_age=timedelta(seconds=59))
+
+    def test_signal_must_remain_fresh_when_quote_arrives(self):
+        self.check_quote("signal_expired", max_signal_age=timedelta(seconds=61))
+
+    def test_quote_at_signal_age_limit_is_eligible(self):
+        self.check_quote("boundary_eligible", max_signal_age=timedelta(seconds=62))
+
+    def test_signal_age_limit_must_be_positive(self):
+        self.check_quote("invalid_order_window", max_signal_age=timedelta(0))
+
+    def test_midnight_within_one_segment_does_not_expire_signal(self):
+        midnight = at(0, 0)
+        self.check_quote(
+            "boundary_eligible",
+            session=Session(midnight - timedelta(minutes=5), midnight + timedelta(minutes=5), DAY),
+            signal_at=midnight - timedelta(seconds=1),
+            order_at=midnight,
+            quote=Quote("DEMO-FEB", midnight + timedelta(seconds=1), 99, 100, 2, 3),
+        )
